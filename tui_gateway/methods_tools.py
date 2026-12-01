@@ -292,7 +292,7 @@ def _(rid, params: dict, session) -> dict:
         return _err(rid, 4012, "process_id required")
     registry = _tools_mod("tools.process_registry").process_registry
     proc = registry.get(proc_id)
-    if proc is None or str(getattr(proc, "session_key", "") or "") != str(session.get("session_key") or ""):
+    if proc is None or str(getattr(proc, "session_key", "") or "") not in _session_process_keys(session):
         return _err(rid, 4044, f"no such process: {proc_id}")
     return _ok(rid, registry.kill_process(proc_id))
 
@@ -369,7 +369,7 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
-        _tools_mod("tools.mcp_tool_agent"), _tools_mod("tools.mcp_tool_lifecycle"), _tools_mod("tools.mcp_tool_discovery"))
+        _tools_mod("tools.mcp_tool_agent"), _tools_mod("tools.mcp.lifecycle"), _tools_mod("tools.mcp.discovery"))
     global _mcp_reload_gen, _mcp_reload_loaded_rev
     # Revision the CALLER wants loaded; empty on legacy clients / manual /reload mcp
     # (generation-only coalescing).
@@ -485,7 +485,7 @@ def _dispatch_quick(rid, params, session, name, arg):
         if refused := _tools_mod("hermes_cli.profiles_run_elsewhere").run_elsewhere_refusal():
             return _err(rid, 4018, refused)  # the backend a plugin runs elsewhere starts this profile's commands
         # Sanitized env: the TUI server process holds every API key in os.environ.
-        env = _tools_mod("tools.environments.local").build_subprocess_env()
+        env = _tools_mod("terminal_backends.local").build_subprocess_env()
         r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))
         output = _joined_output(r)[:4000]
         output = _tools_mod("agent.redact").redact_sensitive_text(output) if output else output
@@ -947,7 +947,7 @@ def _write_approval_mode_setter(subsystem: str):
 
 def _run_pending_review(rid, subsystem: str, arg: str, session, *, unknown: str):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     out = handle_pending_subcommand(
         subsystem, (arg or "").split(),
         memory_store=_pending_subcommand_store(session) if subsystem == wa.MEMORY else None,
@@ -972,7 +972,7 @@ def _cmd_skills(rid, params, session, name, arg):
     allowed = getattr(commands.resolve_command("skills"), "desktop_subcommands", None) or ()
     if not sub or sub[0].lower() not in allowed:
         return None
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     # The gate being off must not strand writes that are already staged (gateway parity): still
     # answer when a pile exists, and point at the toggle when there is nothing to review.
     if (sub[0].lower() not in {"approval", "mode"} and not wa.write_approval_enabled(wa.SKILLS)
@@ -1500,7 +1500,7 @@ def _(rid, params: dict) -> dict:
     include_runtime = (_tools_mod("agent.secret_scope").is_multiplex_active()
                        or hc.hermes_home_key() == hc.hermes_home_key(hc.get_process_hermes_home()))
     safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth")
-    servers = _tools_mod("tools.mcp_tool_discovery").get_mcp_status(configured, include_runtime=include_runtime)
+    servers = _tools_mod("tools.mcp.discovery").get_mcp_status(configured, include_runtime=include_runtime)
     return _ok(rid, {"servers": [
         {**{k: e[k] for k in safe if k in e}, "source": "plugin" if plugins[e["name"]] is not None else "config",
          "plugin": plugins[e["name"]]} for e in servers
@@ -1900,7 +1900,7 @@ def _plugins_settings(rid, params):
         servers = _portable_server_names(Path(str(plugin_dir)), canonical)
         if servers:
             from agent.memory_provider import spawn_context_thread  # keeps this request's profile scope
-            discovery = _tools_mod("tools.mcp_tool_discovery")
+            discovery = _tools_mod("tools.mcp.discovery")
             spawn_context_thread(discovery.restart_mcp_servers_with_new_inputs, args=(servers,),
                                  name=f"plugin-settings-mcp-{canonical}").start()
     return _ok(rid, {"ok": True, "name": canonical, "written": written, "plugin": row})
@@ -1965,7 +1965,7 @@ def _(rid, params: dict) -> dict:
     if not cmd:
         return _err(rid, 4004, "empty command")
     try:
-        approval = _tools_mod("tools.approval_detection")
+        approval = _tools_mod("approval.detection.patterns")
         is_hardline, hardline_desc = approval.detect_hardline_command(cmd)
         if is_hardline:
             return _err(rid, 4005, f"blocked (hardline): {hardline_desc}. Use the agent for dangerous commands.")
@@ -1986,7 +1986,7 @@ def _(rid, params: dict) -> dict:
 
     # shell=True preserves the user-facing !cmd grammar (pipes, redirects and interpolation).
     # The child must not inherit credentials held by the long-lived gateway process.
-    env = _tools_mod("tools.environments.local").build_subprocess_env()
+    env = _tools_mod("terminal_backends.local").build_subprocess_env()
     return _captured_exec(
         rid, cmd, 30, shell=True, env=env, fail_code=5003,
         timeout_err=(5002, "command timed out (30s)"), on_result=done)
