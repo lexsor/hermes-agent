@@ -67,11 +67,17 @@ export interface SessionListCap {
   extra?: number
   onShowMore?: () => void
   onShowLess?: () => void
+  /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
+   *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
+  loadMore?: { loading: boolean; onLoad: () => void }
 }
 interface SessionFoldState {
   shown: SessionInfo[]
   hiddenCount: number
   isExpanded: boolean
+  /** Show less is offered only when folding back would hide a chat: a page that brought in no
+   *  more of this list leaves it expanded with nothing to fold. */
+  collapsible: boolean
   foldable: boolean
 }
 
@@ -84,7 +90,7 @@ function resolveSessionFold(
   now: number
 ): SessionFoldState {
   if (!cap || searching) {
-    return { foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
+    return { collapsible: false, foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
   const softKeep = (row: SessionInfo) =>
@@ -101,9 +107,10 @@ function resolveSessionFold(
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
   const isExpanded = cap.showAll || extra > 0
-  const foldable = hiddenCount > 0 || (isExpanded && baseFolded.length < ordered.length)
+  const collapsible = isExpanded && baseFolded.length < ordered.length
+  const foldable = hiddenCount > 0 || Boolean(cap.loadMore) || collapsible
 
-  return { foldable, hiddenCount, isExpanded, shown }
+  return { collapsible, foldable, hiddenCount, isExpanded, shown }
 }
 
 function SessionFoldBar({
@@ -123,7 +130,7 @@ function SessionFoldBar({
       data-expanded={fold.isExpanded ? 'true' : undefined}
       data-slot="portal-session-more-row"
     >
-      {fold.hiddenCount > 0 && (
+      {fold.hiddenCount > 0 ? (
         <RowButton
           aria-expanded={fold.isExpanded}
           className="portal-session-more"
@@ -131,8 +138,20 @@ function SessionFoldBar({
         >
           {t.simplifiedAgents.showMoreChats}
         </RowButton>
+      ) : (
+        cap.loadMore && (
+          <RowButton
+            aria-busy={cap.loadMore.loading || undefined}
+            className="portal-session-more"
+            data-load-more=""
+            disabled={cap.loadMore.loading}
+            onClick={cap.loadMore.onLoad}
+          >
+            {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+          </RowButton>
+        )
       )}
-      {fold.isExpanded && (
+      {fold.collapsible && (
         <RowButton
           aria-expanded={true}
           className="portal-session-more portal-session-less"
@@ -184,8 +203,8 @@ const PIN_METRIC = {
   agent: 'ia.pin.agent_request'
 } as const
 
-/** Live status marks the row. Every row leads with a dot, quiet when settled (notif 16292:15533,
- *  16292:15604), so the titles of a list share one inset. */
+/** Live status marks the row. Every row keeps the mark's slot, empty when settled (HADESK-443),
+ *  so the titles of a list share one inset. */
 function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
   // A settled row leads with the session's resolved color — the user's override
   // or the inherited project color, the same resolution classic's
@@ -194,7 +213,7 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   // notification: a color set from the row menu (or a project color landing
   // later) repaints the mark in place. Reading it through `sessionColorFor` from
   // a subscription that only watched the map would go stale for a row the map
-  // misses. With no color the CSS ink stands, keeping the shared row inset.
+  // misses. With no color the settled mark stays empty, keeping the shared row inset.
   const color = useStoresSelector(
     [$sessionColorById, $projects, $projectOwnerBySessionId, $sessionColorOverrides],
     () => sessionColorFor(row)

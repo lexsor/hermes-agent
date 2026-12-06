@@ -195,6 +195,8 @@ export const arChat = {
     showStack: 'إظهار لوحة الحالة',
     agents: 'الوكلاء',
     background: count => `${count} في الخلفية`,
+    backgroundTask: 'مهمة في الخلفية',
+    subagent: 'وكيل فرعي',
     goalActive: 'الهدف نشط',
     goalBlocked: 'الهدف متعذر',
     goalDone: 'اكتمل الهدف',
@@ -339,6 +341,7 @@ export const arChat = {
       branchOffFrom: base => `فرع جديد من ${base}`,
       switchTo: branch => `التبديل إلى ${branch}`,
       switchFailed: branch => `تعذّر التبديل إلى ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}، مسحوب في ${folder}`,
       worktrees: 'أشجار العمل'
     }
   },

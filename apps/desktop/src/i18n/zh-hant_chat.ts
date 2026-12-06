@@ -217,6 +217,8 @@ export const zhHantChat = {
     showStack: '顯示狀態面板',
     agents: '代理',
     background: count => `${count} 個背景任務`,
+    backgroundTask: '背景任務',
+    subagent: '子代理',
     goalActive: '目標進行中',
     goalBlocked: '目標受阻',
     goalDone: '目標已完成',
@@ -362,6 +364,7 @@ export const zhHantChat = {
       branchOffFrom: base => `從 ${base} 建立新分支`,
       switchTo: branch => `切換到 ${branch}`,
       switchFailed: branch => `無法切換到 ${branch}`,
+      branchInFolder: (branch, folder) => `${folder} 中簽出的 ${branch}`,
       worktrees: '工作樹'
     }
   },
