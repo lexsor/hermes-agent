@@ -825,6 +825,35 @@ export interface SharedMetricsDesktopLongFrameCount {
   bucket: '50ms_to_100ms' | '100ms_to_250ms' | '250ms_to_1s' | '1s_to_5s' | 'gte_5s'
   count: number
 }
+/** One finished UTC day of machine connections, aggregated on the client. ``day`` (YYYY-MM-DD) only latches a resend and is never recorded; the backend buckets every count. */
+export interface SharedMetricsDesktopConnectionsParams {
+  profile?: string | null
+  day: string
+  inventory?: SharedMetricsDesktopConnectionInventory
+  used_kinds?: ('cloud' | 'local' | 'remote' | 'ssh')[]
+  used_count?: number
+  switches?: SharedMetricsDesktopConnectionSwitch[]
+}
+/** Counts read from the saved-connection registry when the day is reported; no label, host, URL or id. */
+export interface SharedMetricsDesktopConnectionInventory {
+  saved_ssh?: number
+  saved_remote?: number
+  saved_cloud?: number
+  distinct_backends?: number
+  primary_kind?: 'cloud' | 'local' | 'remote' | 'ssh' | 'unknown'
+  launch_mode?: 'last_used' | 'primary' | 'unknown'
+  token_auth?: number
+  oauth_auth?: number
+  cloud_synced?: number
+  cloud_manual?: number
+  access_headers?: number
+}
+export interface SharedMetricsDesktopConnectionSwitch {
+  kind: 'cloud' | 'local' | 'remote' | 'ssh'
+  trigger: 'launch' | 'switch'
+  outcome: 'failed_activate' | 'failed_dial' | 'failed_sign_in' | 'ok' | 'timed_out'
+  count: number
+}
 export interface ModelOptionsParams {
   profile?: string | null
   session_id?: string | null
@@ -1737,6 +1766,13 @@ export interface GroupsRenameParams {
 export interface GroupsRenameResult {
   room: Room
 }
+export interface GroupsMembersUpdateParams {
+  profile?: string | null
+  room_id: string
+  event_id: string
+  expected_revision: number
+  members: RoomMemberInput[]
+}
 export interface GroupsContextParams {
   profile?: string | null
   room_id: string
@@ -2051,6 +2087,7 @@ export interface PingResult {
 }
 export interface GatewayCapabilitiesResult {
   per_session_exclusive_submit: boolean
+  resumed_handshake?: boolean
 }
 export interface ClientCapabilitiesParams {
   server_requests?: boolean
@@ -5386,6 +5423,7 @@ export interface CanonicalSnapshot {
   revision: number
   execution_generation: number
   pending: CanonicalPendingAdmission[]
+  queue_held?: boolean | null
   prompts: CanonicalPendingPrompt[]
   info: CanonicalSnapshotInfo
   pending_connection?: ConnectionRequestPayload | null
@@ -5511,10 +5549,11 @@ export interface CanonicalSessionListRow {
   last_active_at?: number | null
   pinned?: boolean | null
 }
-export interface CanonicalControlParams {
+export interface CanonicalInterruptParams {
   profile?: string | null
   session_id: string
   execution_generation: number
+  hold_queue?: boolean | null
 }
 export interface CanonicalSessionHandle {
   ref: CanonicalSessionRef
@@ -5622,6 +5661,10 @@ export interface CanonicalSteerQueuedParams {
   session_id: string
   admission_id: string
 }
+export interface CanonicalSessionParams {
+  profile?: string | null
+  session_id: string
+}
 /** The edited prompt: admitted as a NEW admission (``submission_id``) at the FIFO tail. */
 export interface CanonicalReplaceQueuedParams {
   profile?: string | null
@@ -5632,6 +5675,46 @@ export interface CanonicalReplaceQueuedParams {
   attachments?: CanonicalAttachment[] | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+}
+export interface SessionWorktreesResult {
+  worktrees?: SessionWorktree[]
+}
+/** One checkout a lane of the conversation worked in (``agent/session_worktrees.py``). */
+export interface SessionWorktree {
+  path: string
+  branch?: string | null
+  repo: string
+  subagent_id?: string | null
+  goal?: string | null
+}
+/** What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or ``gateway.capabilities``) advertised ``resumed_handshake``. */
+export interface ClientHelloParams {
+  capabilities?: ClientCapabilitiesParams | null
+  replay_epoch?: string | null
+  watermarks?: Record<string, number>
+  session_epochs?: Record<string, string>
+  session_profiles?: Record<string, string>
+}
+/** The ``client.hello`` answer — capabilities, skin identity, every session's replay and the open server→client requests, in ONE response. */
+export interface SessionResumedResult {
+  capabilities_result: ClientCapabilitiesResult
+  skin_etag?: string
+  per_session_replay?: SessionReplaySnapshot[]
+  open_requests?: OpenRequestEntry[]
+}
+/** One session's replay window: the ``session.events.since`` answer batched, plus the session it belongs to. ``open_requests`` stays None here — the answer carries the deduped union at the top level, so a reconnecting client's questions are re-delivered once. */
+export interface SessionReplaySnapshot {
+  events: CanonicalReplayEvent[]
+  latest_seq: number
+  last_sequence: number
+  epoch: string
+  replay_epoch: string
+  truncated: boolean
+  snapshot_required: boolean
+  count: number
+  open_requests?: OpenRequestEntry[] | null
+  session_id: string
+  error?: string | null
 }
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
@@ -6065,6 +6148,8 @@ export interface GatewayReadyPayload {
   replay_epoch: string
   heartbeat?: boolean | null
   session_authority?: boolean | null
+  skin_etag?: string
+  resumed_handshake?: boolean | null
 }
 /** ``agent/onboarding_record.py::_transition``: the run ``run_id`` stopped being in progress. ``stored_session_id`` is its chat at the compression tip. ``done``: the first-task card was answered; ``skipped``: Skip setup; ``replaced``: a rerun opened a new run; ``deleted``: its chat was deleted. */
 export interface OnboardingEndedPayload {
@@ -6698,6 +6783,8 @@ export interface RpcMethods {
   'groups.list': { params: GroupsListParams; result: GroupsListResult }
   /** A monotonic room-log delta after since_seq, bounded by count and page bytes. */
   'groups.log': { params: GroupsLogParams; result: GroupsLogResult }
+  /** Replace the local roster of an idle hosted room while preserving the room and its history. */
+  'groups.members.update': { params: GroupsMembersUpdateParams; result: GroupsRenameResult }
   /** Mint one target-issued room/profile grant for a prospective room home. */
   'groups.peer.invite': { params: GroupsPeerInviteParams; result: GroupsPeerInviteResult }
   /** Register and probe one scoped peer route on the room home. */
@@ -6976,6 +7063,8 @@ export interface RpcMethods {
   'setup.runtime_check': { params: SetupRuntimeCheckParams; result: SetupRuntimeCheckResult }
   /** Loose provider check: is ANY provider auth state discoverable for the (launch or named) profile. */
   'setup.status': { params: ProfileParams; result: SetupStatusResult }
+  /** Record one finished Desktop day of saved connections and connect outcomes; recorded=false keeps it. */
+  'shared_metrics.desktop_connections': { params: SharedMetricsDesktopConnectionsParams; result: SharedMetricsDesktopDailyResult }
   /** Record one finished Desktop day (mode use + button presses); recorded=false keeps it for a retry. */
   'shared_metrics.desktop_daily': { params: SharedMetricsDesktopDailyParams; result: SharedMetricsDesktopDailyResult }
   /** Count one Desktop dislike signal (fire-and-forget; capped per signal per day; a no-op unless on). */
@@ -7158,6 +7247,7 @@ export const RPC_METHODS = [
   'groups.discard',
   'groups.list',
   'groups.log',
+  'groups.members.update',
   'groups.peer.invite',
   'groups.peer.register',
   'groups.peer.revoke',
@@ -7297,6 +7387,7 @@ export const RPC_METHODS = [
   'session.workspace.move',
   'setup.runtime_check',
   'setup.status',
+  'shared_metrics.desktop_connections',
   'shared_metrics.desktop_daily',
   'shared_metrics.desktop_dislike',
   'shared_metrics.desktop_feature_use',
@@ -7364,6 +7455,8 @@ export interface CanonicalRpcMethods {
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
   /** Generation-fenced answer to a pending clarify prompt (empty answer = skipped). */
   'clarify.respond': { params: ClarifyRespondParams; result: PromptResponseResult }
+  /** The client's FIRST frame after a ``resumed_handshake`` ready: apply its capabilities and answer the whole post-upgrade handshake in ONE response — ``capabilities_result`` (as ``client.capabilities`` answers), ``skin_etag``, one replay window per watermark and the deduped ``open_requests``. */
+  'client.hello': { params: ClientHelloParams; result: SessionResumedResult }
   /** Fire-only: a recognized command the classic CLI or the TUI runs itself; the gateway fires `pre_command` for it in the session's profile after replying (`queued` false: not fired). */
   'command.observe': { params: CommandObserveParams; result: CommandObserveResult }
   'config.get': { params: ConfigGetParams; result: CanonicalConfigGetResult }
@@ -7407,6 +7500,8 @@ export interface CanonicalRpcMethods {
   'prompt.replace_queued': { params: CanonicalReplaceQueuedParams; result: AdmissionStatus }
   /** Acknowledge a turn lost across an owner restart; the FIFO behind it resumes. Never requeues the lost input. */
   'prompt.resolve_unknown': { params: PromptResolveUnknownParams; result: AdmissionStatus }
+  /** Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held. */
+  'prompt.resume_queue': { params: CanonicalSessionParams; result: CanonicalSessionHandle }
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
@@ -7426,7 +7521,7 @@ export interface CanonicalRpcMethods {
   'session.export': { params: SessionExportParams; result: SessionExportResult }
   /** Frozen launch policy projection of one local session. */
   'session.info': { params: CanonicalSessionInfoParams; result: CanonicalSessionInfo }
-  'session.interrupt': { params: CanonicalControlParams; result: CanonicalSessionHandle }
+  'session.interrupt': { params: CanonicalInterruptParams; result: CanonicalSessionHandle }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -7439,6 +7534,8 @@ export interface CanonicalRpcMethods {
   'session.steer': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
   /** One page of a stored conversation's display rows across its compression lineage (live rows and rows a compaction archived, each logical message once, and each compaction handoff as a `row_kind: 'compaction'` row at its position), from the oldest or the newest. Never attaches the caller. A page holds at most `limit` (1-500) rows, compaction rows included, plus up to 64 tool results of the call at its edge, and at most 2 MiB of JSON, cut between tool groups (a single larger row keeps only its role, kind, time, ids and the head of its text, and carries `truncated`). Oldest order: read on until a page is empty, then poll with the same `next_cursor` for the rows written since; `reset: true` means the rows the cursor covered changed shape, so the reply starts again from the first page. Latest order: read on until `next_cursor` is null; its cursor stays valid across later compactions and turns. A rotated lineage past `sessions.max_resume_messages` pages only its current segment (a cursor from before it crossed, or a latest-order cursor from before a compaction rotated that segment, answers `reset: true`). With `subagent_id`: a delegated child of the session (running: through the parent's roster; finished: through its stored row, when its ancestry reaches this conversation); a foreign or unknown child is `available: false`. Refusals: invalid_params (a cursor issued for another session, child or order, or not by this read), not_found, permission_denied, profile_mismatch. */
   'session.transcript': { params: StoredTranscriptParams; result: StoredTranscriptResult }
+  /** The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted. */
+  'session.worktrees': { params: CanonicalSessionParams; result: SessionWorktreesResult }
   /** Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in its frozen launch cwd (``gateway/session_shell.py``). */
   'shell.exec': { params: CanonicalShellExecParams; result: ShellExecResult }
   /** Adopt a registered execution after verifying the live producer claim. */
@@ -7457,6 +7554,7 @@ export const CANONICAL_RPC_METHODS = [
   'bot_relay.settle',
   'clarify.lock',
   'clarify.respond',
+  'client.hello',
   'command.observe',
   'config.get',
   'config.set',
@@ -7482,6 +7580,7 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.receipt',
   'prompt.replace_queued',
   'prompt.resolve_unknown',
+  'prompt.resume_queue',
   'prompt.steer_queued',
   'prompt.submit',
   'rollback.session_diff',
@@ -7502,6 +7601,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.stats',
   'session.steer',
   'session.transcript',
+  'session.worktrees',
   'shell.exec',
   'worker.adopt',
   'worker.persist',

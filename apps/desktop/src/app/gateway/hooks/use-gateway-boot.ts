@@ -5,6 +5,7 @@ import {
   isStableOpen,
   JSON_RPC_METHOD_NOT_FOUND,
   LOCAL_CONNECTION_ID,
+  probeGatewayLiveness,
   reconnectBackoffDelayMs
 } from '@hermes/shared'
 import { useEffect, useRef, useState } from 'react'
@@ -18,7 +19,6 @@ import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { bootStepCopy } from '@/lib/boot-copy'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
-import { probeGatewayLiveness } from '@/lib/gateway-liveness-policy'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
 import { browserLaunchProfile } from '@/lib/platform'
@@ -121,7 +121,7 @@ import {
   resetTileRuntimeBindings
 } from '@/store/session-states'
 import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warning'
-import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
+import { isPeerInstanceWindow, secondaryWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
@@ -796,8 +796,20 @@ export function useGatewayBoot({
     // default profile's last session (#82285). The override wins over the
     // stored preference; absent, behavior is unchanged.
     async function getWindowBackend(startup = false): Promise<HermesConnection> {
-      // Webapp: the tab's own socket, whatever profile the tab opens on (openWebappTabProfile).
+      // Webapp: a secondary session pop-out may target a relayed saved gateway;
+      // every other tab uses the serving gateway's own socket (openWebappTabProfile).
       if (hostHas('servingOriginConnection')) {
+        const relayed = secondaryWindowOwnerRoute()
+
+        if (relayed && relayed.connectionId !== LOCAL_CONNECTION_ID) {
+          if (!desktop.getConnectionFor) {
+            throw new Error(`No connection with id "${relayed.connectionId}"`)
+          }
+
+          // The window the user opened onto it (`startup`) is their open: it may wake the machine.
+          return desktop.getConnectionFor({ ...relayed, ...(startup && { wake: true }) })
+        }
+
         return desktop.getConnection()
       }
 
@@ -821,9 +833,10 @@ export function useGatewayBoot({
 
     // The resolved descriptor reflects the explicit startup default. The
     // legacy profile.get preference only remembers the last workspace used.
-    // A Webapp tab's primary is the profile its gateway runs as.
+    // A Webapp tab's primary is the profile its gateway runs as, except when a
+    // secondary pop-out boots directly onto a relayed saved gateway.
     function primaryProfileOverride(connection: HermesConnection): null | string | undefined {
-      return hostHas('servingOriginConnection')
+      return hostHas('servingOriginConnection') && !isOtherGateway(connection)
         ? browserLaunchProfile()
         : (windowProfileOverride() ?? connection.profile)
     }
@@ -844,7 +857,7 @@ export function useGatewayBoot({
       shouldPublish: () => boolean = () => true,
       startup = false
     ): Promise<boolean> {
-      const webapp = hostHas('servingOriginConnection')
+      const webapp = hostHas('servingOriginConnection') && !isOtherGateway(connection)
 
       try {
         const key = await profileLookup
@@ -1183,7 +1196,11 @@ export function useGatewayBoot({
       }
     }
 
-    const gateway = adoptedFromHmr ? survivor!.gateway : new HermesGateway()
+    // The stall probe's in-flight-work signal is the same one the primary's
+    // window-lifecycle probe reads, so a busy turn keeps #95327's deferral.
+    const gateway = adoptedFromHmr
+      ? survivor!.gateway
+      : new HermesGateway({ workingSessionCount: () => $workingSessionIds.get().length })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store
