@@ -2129,6 +2129,7 @@ export interface ClientCapabilitiesResult {
   declines_not_shown?: boolean
   canonical_clarify_batch?: boolean
   client_activity?: boolean
+  client_activity_connection?: boolean
   project_sessions_paging?: boolean
   device_bridge?: boolean
 }
@@ -5102,6 +5103,7 @@ export interface CanonicalSessionInfo {
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null
+  approval_mode?: string | null
   api_mode?: string | null
   tool_count?: number | null
   credential_hint?: string | null
@@ -5250,6 +5252,7 @@ export interface SkinPayload {
   banner_hero?: string
   tool_prefix?: string
   help_header?: string
+  profile?: string | null
   [key: string]: unknown
 }
 export interface ClarifyRespondParams {
@@ -5532,6 +5535,7 @@ export interface CanonicalSnapshotInfo {
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null
+  approval_mode?: string | null
   api_mode?: string | null
   tool_count?: number | null
   credential_hint?: string | null
@@ -6236,6 +6240,8 @@ export interface GatewayReadyPayload {
   heartbeat?: boolean | null
   session_authority?: boolean | null
   skin_etag?: string
+  skin_profile?: string | null
+  profile_skins?: Record<string, SkinPayload> | null
   resumed_handshake?: boolean | null
 }
 /** ``agent/onboarding_record.py::_transition``: the run ``run_id`` stopped being in progress. ``stored_session_id`` is its chat at the compression tip. ``done``: the first-task card was answered; ``skipped``: Skip setup; ``replaced``: a rerun opened a new run; ``deleted``: its chat was deleted. */
