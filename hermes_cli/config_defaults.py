@@ -643,9 +643,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Absolute server compaction trigger (input tokens). None follows the local trigger with a
         # safety margin; explicit values only clamp downward so the server goes first.
         "codex_responses_compact_threshold": None,
-        # Compaction always rewrites the message list and system prompt on the same session id;
-        # pre-compaction turns are soft-archived (active=0, compacted=1) and stay session_search-able.
-        # The retired `in_place` key is ignored (a legacy `false` logs a one-time deprecation warning).
+        # Compaction stays in place. Earlier turns remain searchable; legacy in_place: false only warns.
         # Per-model threshold overrides: keys substring-match the model name (longest wins), values
         # replace the global `threshold`, e.g. {"glm-5.2": 0.40}. Prefix a key with "<provider>:" to
         # scope it to one route ({"openai-codex:astra": 0.85} leaves Astra on OpenRouter/Nous at the
@@ -1049,7 +1047,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "model_id": "eleven_multilingual_v2",
         },
         "openai": {
-            "model": "gpt-4o-mini-tts",
+            "model": "gpt-4o-mini-tts",  # retires 2027-01-06: speech.synthesis.openai_realtime takes over
             # gpt-4o-mini-tts: alloy ash ballad cedar coral echo fable marin nova onyx sage shimmer verse.
             # Empty: marin for gpt-*-tts on OpenAI/Nous, alloy for tts-1(-hd) and a custom base_url.
             "voice": "",
@@ -1061,13 +1059,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "pcm_sample_rate": 24000,
         },
         "gemini": {
-            "model": "gemini-2.5-flash-preview-tts",
+            "model": "gemini-3.8-flash-tts",
             "voice": "Kore",
-            # Gemini 3.1: aux-model rewrite inserts [audio tags] into the TTS script only.
-            "audio_tags": False,
-            # Optional local text file with performance direction; may include a `{transcript}`
-            # placeholder, else the live transcript is appended.
+            "audio_tags": False,  # aux-model inserts audio tags (3.1: [tags], 3.8: <events>)
+            # Local direction file: 3.8 sends it as style; 2.5/3.1 use it as the prompt ({transcript}).
             "persona_prompt_file": "",
+            "style": "",  # Gemini 3.8 speech_metadata.style; overrides persona_prompt_file
         },
         "xai": {
             "voice_id": "eve",  # or a custom voice ID (docs.x.ai custom voices)
@@ -1175,7 +1172,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # null = 3 inside delegated subagents (they run unattended), unlimited for the main agent;
         # an explicit number applies everywhere; 0 = unlimited.
         "max_calls_per_image": None,
-        "replay_recent_images": 3,  # newest user images re-sent on turns rebuilt from state.db; 0 = off
+        "replay_recent_images": 3,  # newest user images re-sent on turns rebuilt from state.db (tool images all are); 0 = off
     },
     # "Hey Hermes" hands-free wake word: always-on, on-device hotword detection that starts a fresh
     # voice session. Off by default; toggle with /wake.
@@ -2627,7 +2624,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 61,  # Config schema version - bump this when adding new required fields
+    "_config_version": 62,  # Config schema version - bump this when adding new required fields
 }
 
 
