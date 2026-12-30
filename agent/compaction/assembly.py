@@ -43,6 +43,7 @@ from agent.compaction.cut_plan import (
     sanitize_tool_pairs as _cut_sanitize_tool_pairs,
 )
 from session_rules import turns as _turns
+from session_rules.summary_markers import after_marker, before_marker, live_text_start
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
     HISTORICAL_TASK_HEADING,
@@ -203,20 +204,21 @@ def _insert_after_end_marker(content: Any, restated: str) -> Any:
     from agent.compaction.attempt import _request_text_as_typed
 
     def joined(text: str) -> Optional[str]:
-        head, marker, rest = text.rpartition(_SUMMARY_END_MARKER)
-        if not marker:
+        live_at = live_text_start(text)
+        if live_at is None:
             return None
-        rest = _request_text_as_typed(rest).strip()
-        return head + marker + "\n\n" + restated + (f"\n\n{rest}" if rest else "")
+        rest = _request_text_as_typed(text[live_at:]).strip()
+        return text[:live_at] + "\n\n" + restated + (f"\n\n{rest}" if rest else "")
 
     if isinstance(content, str):
         return joined(content)
     if isinstance(content, list):
-        for i in range(len(content) - 1, -1, -1):
-            part = content[i]
-            if isinstance(part, dict) and isinstance(part.get("text"), str) and _SUMMARY_END_MARKER in part["text"]:
-                text = joined(part["text"])
-                return None if text is None else [*content[:i], {**part, "text": text}, *content[i + 1:]]
+        # From the summary's own part on: a request in a later part can quote the marker.
+        texts = [part["text"] if isinstance(part, dict) and isinstance(part.get("text"), str) else "" for part in content]
+        own = max((i for i, text in enumerate(texts) if after_marker(text, _MERGED_SUMMARY_DELIMITER) is not None), default=0)
+        for i in range(own, len(content)):
+            if (text := joined(texts[i])) is not None:
+                return [*content[:i], {**content[i], "text": text}, *content[i + 1:]]
     return None
 
 
@@ -239,13 +241,19 @@ def _mark_model_only_restatement(row: dict[str, Any]) -> None:
 def _typed_user_text(content: str) -> str:
     """A ``/skill``, bundle or auto-load turn as the user typed it (``/skill do X``); other text unchanged.
     A turn restated after an earlier compaction is still that turn: its replay header comes off first,
-    or a second pass would quote the whole skill body as if the user had written it."""
+    or a second pass would quote the whole skill body as if the user had written it.
+    The line breaks stay: callers redact this text, and a key block is only recognized with them."""
     from agent.compaction.attempt import _request_text_as_typed
     from agent.skill_commands import skills_loaded_by_scaffold
-    from session_rules.turns import describe_skill_invocation
+    from session_rules.turns import describe_skill_invocation, extract_user_instruction_from_skill_message
 
     request = _request_text_as_typed(content)
-    return (describe_skill_invocation(request, separator=" ") or "") if skills_loaded_by_scaffold(request) else content
+    if not skills_loaded_by_scaffold(request):
+        return content
+    described = describe_skill_invocation(request, separator=" ") or ""
+    typed = extract_user_instruction_from_skill_message(request) or ""
+    one_line = " ".join(typed.split())  # how the description ends when the turn has typed text
+    return described.removesuffix(one_line) + typed if one_line and described.endswith(one_line) else described
 
 
 @dataclass
@@ -285,18 +293,17 @@ class HandoffAndInflightMixin:
         """Return the summary body without the current, legacy, or any historical prefix."""
         text = (summary or "").strip()
         # Drop merged prior-tail content up to the delimiter so it never leaks into the next prompt.
-        if _MERGED_SUMMARY_DELIMITER in text:
-            text = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].strip()
+        if (after_delimiter := after_marker(text, _MERGED_SUMMARY_DELIMITER)) is not None:
+            text = after_delimiter.strip()
         # Exact prefixes first; the bare marker last catches an adopted paraphrased echo (#132934).
         for prefix in (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES, _HANDOFF_MARKER_PREFIX):
             if text.startswith(prefix):
                 text = text[len(prefix):].lstrip()
                 break
         # Strip the end marker (re-appended on insertion); forced merged summaries may keep
-        # live tail content after it, so truncate at the marker wherever it sits.
-        marker_idx = text.find(_SUMMARY_END_MARKER)
-        if marker_idx >= 0:
-            text = text[:marker_idx].rstrip()
+        # live tail content after it, so truncate at the marker's own line (a mid-line quote stays data, #165277).
+        if (body := before_marker(text, _SUMMARY_END_MARKER)) is not None:
+            text = body.rstrip()
         return text
 
     @classmethod
@@ -426,7 +433,7 @@ class HandoffAndInflightMixin:
             if len(text) > _ACTIVE_TASK_MAX_CHARS:
                 # Past the cap, drop a gateway reply quote first so elision cannot keep the quote
                 # and cut the request.
-                text = _redact_compaction_text(_authored_request_text(human_text)) or text
+                text = _redact_compaction_text(_authored_request_text(_typed_user_text(human_text))) or text
             text = re.sub(r"\s+", " ", text)
             # Elide AFTER repr: repr would escape the marker's "Hermes's" and hide a copy from the
             # guard. Authored text within the cap stays whole; a longer request split out of an
@@ -711,11 +718,9 @@ class HandoffAndInflightMixin:
 
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))
-        if _SUMMARY_END_MARKER not in carrier_text:
-            return compressed
-        if carrier_text.split(_SUMMARY_END_MARKER, 1)[1].strip():
-            # The _force_user_leading layout keeps the live request on the
-            # carrier itself, after the marker. Already actionable.
+        live_at = live_text_start(carrier_text)
+        if live_at is None or carrier_text[live_at:].strip():
+            # No boundary, or the _force_user_leading layout keeps the live request after it.
             return compressed
 
         from agent.compaction.attempt import (
@@ -842,12 +847,13 @@ class HandoffAndInflightMixin:
     @classmethod
     def _turn_request_text(cls, message: dict[str, Any]) -> str:
         """The user words a row carries as a request, read from the text the model gets (``_row_model_text``):
-        for a carrier only what follows its last end marker; for any row what follows its last replay frame."""
+        for a carrier only what follows its own summary; for any row what follows its last replay frame."""
         from agent.compaction.attempt import _request_text_as_typed
 
         text = cls._row_model_text(message)
         if cls._is_context_summary_message(message):
-            text = text.rpartition(_SUMMARY_END_MARKER)[2] if _SUMMARY_END_MARKER in text else ""
+            live_at = live_text_start(text)
+            text = "" if live_at is None else text[live_at:]
         return _request_text_as_typed(text).strip()
 
     @classmethod
